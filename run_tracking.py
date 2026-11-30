@@ -412,28 +412,110 @@ def warp_previous_labels(previous_image, current_image, previous_labels):
 # TEMPORAL MARKER-CONTROLLED WATERSHED
 # ---------------------------------------------------------------------
 
+# def temporal_watershed(cell_prob, boundary_prob, warped_labels, next_id):
+
+    ## watershed evaluation is based on the distance transform
+#     foreground = cell_prob >= CELL_THRESHOLD
+#     if not np.any(foreground):
+#         return np.zeros(foreground.shape, np.int32), [], next_id
+
+#     smooth_boundary = ndi.gaussian_filter(
+#         boundary_prob.astype(np.float32), sigma=BOUNDARY_SMOOTHING
+#     )
+#     distance = ndi.distance_transform_edt(foreground)
+#     markers = np.zeros(foreground.shape, dtype=np.int32)
+
+#     # Preserve previous track IDs wherever warped labels overlap current
+#     # U-Net foreground.
+#     if warped_labels is not None:
+#         for old_id in np.unique(warped_labels):
+#             if old_id <= 0:
+#                 continue
+#             region = (warped_labels == old_id) & foreground
+#             if int(region.sum()) >= MIN_WARPED_SEED_PIXELS:
+#                 markers[region] = int(old_id)
+
+#     new_ids = []
+#     coords = peak_local_max(
+#         distance,
+#         labels=foreground.astype(np.uint8),
+#         min_distance=max(1, int(MIN_DISTANCE)),
+#         exclude_border=False,
+#     )
+
+#     # Add seeds for foreground regions not already represented by a warped
+#     # track marker. Avoid placing a new seed immediately beside an old seed.
+#     for row, col in coords:
+#         r0, r1 = max(0, row - 2), min(foreground.shape[0], row + 3)
+#         c0, c1 = max(0, col - 2), min(foreground.shape[1], col + 3)
+#         if np.any(markers[r0:r1, c0:c1] > 0):
+#             continue
+#         markers[row, col] = next_id
+#         new_ids.append(next_id)
+#         next_id += 1
+
+#     if not np.any(markers):
+#         components, count = ndi.label(foreground)
+#         for component in range(1, count + 1):
+#             markers[components == component] = next_id
+#             new_ids.append(next_id)
+#             next_id += 1
+
+#     elevation = -distance + BOUNDARY_WEIGHT * smooth_boundary
+#     labels = watershed(
+#         elevation, markers=markers, mask=foreground, watershed_line=False
+#     ).astype(np.int32)
+
+#     new_ids = [tid for tid in new_ids if np.any(labels == tid)]
+#     return labels, new_ids, next_id
+
+
 def temporal_watershed(cell_prob, boundary_prob, warped_labels, next_id):
+    """base on UNet Cell probability prediction
+    Args:
+        cell_prob (_type_): _description_
+        boundary_prob (_type_): _description_
+        warped_labels (_type_): _description_
+        next_id (_type_): _description_
+
+    Returns:
+        _type_: _description_
+    """
+
+    # 1. Foreground mask from the U-Net cell probability
     foreground = cell_prob >= CELL_THRESHOLD
+
     if not np.any(foreground):
         return np.zeros(foreground.shape, np.int32), [], next_id
 
+    # 2. Smooth the predicted boundary probability
     smooth_boundary = ndi.gaussian_filter(
-        boundary_prob.astype(np.float32), sigma=BOUNDARY_SMOOTHING
+        boundary_prob.astype(np.float32),
+        sigma=BOUNDARY_SMOOTHING
     )
+
+    # 3. Distance transform is used ONLY to locate marker positions.
+    # It is no longer used as the watershed elevation image.
     distance = ndi.distance_transform_edt(foreground)
+
     markers = np.zeros(foreground.shape, dtype=np.int32)
 
-    # Preserve previous track IDs wherever warped labels overlap current
-    # U-Net foreground.
+    # 4. Preserve previous track IDs wherever warped labels overlap
+    # the current U-Net foreground prediction.
     if warped_labels is not None:
         for old_id in np.unique(warped_labels):
+
             if old_id <= 0:
                 continue
+
             region = (warped_labels == old_id) & foreground
+
             if int(region.sum()) >= MIN_WARPED_SEED_PIXELS:
                 markers[region] = int(old_id)
 
     new_ids = []
+
+    # 5. Find markers for newly detected cells
     coords = peak_local_max(
         distance,
         labels=foreground.astype(np.uint8),
@@ -441,31 +523,54 @@ def temporal_watershed(cell_prob, boundary_prob, warped_labels, next_id):
         exclude_border=False,
     )
 
-    # Add seeds for foreground regions not already represented by a warped
-    # track marker. Avoid placing a new seed immediately beside an old seed.
     for row, col in coords:
+
         r0, r1 = max(0, row - 2), min(foreground.shape[0], row + 3)
         c0, c1 = max(0, col - 2), min(foreground.shape[1], col + 3)
+
         if np.any(markers[r0:r1, c0:c1] > 0):
             continue
+
         markers[row, col] = next_id
         new_ids.append(next_id)
         next_id += 1
 
+    # 6. Fallback: ensure every foreground component has a marker
     if not np.any(markers):
         components, count = ndi.label(foreground)
+
         for component in range(1, count + 1):
             markers[components == component] = next_id
             new_ids.append(next_id)
             next_id += 1
 
-    elevation = -distance + BOUNDARY_WEIGHT * smooth_boundary
+    # 7. NEW WATERSHED ELEVATION:
+    # Use the U-Net cell probability directly.
+    #
+    # High cell probability  -> low elevation (basin)
+    # High boundary probability -> high elevation (ridge)
+    #
+    # The original fluorescence image is NOT used here.
+    elevation = (
+        -cell_prob.astype(np.float32)
+        + BOUNDARY_WEIGHT * smooth_boundary
+    )
+
+    # 8. Marker-controlled watershed on the probability-derived elevation
     labels = watershed(
-        elevation, markers=markers, mask=foreground, watershed_line=False
+        elevation,
+        markers=markers,
+        mask=foreground,
+        watershed_line=False
     ).astype(np.int32)
 
-    new_ids = [tid for tid in new_ids if np.any(labels == tid)]
+    new_ids = [
+        tid for tid in new_ids
+        if np.any(labels == tid)
+    ]
+
     return labels, new_ids, next_id
+
 
 
 # ---------------------------------------------------------------------
